@@ -1,0 +1,612 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---------------------------------------------------------
+    // Global Helpers
+    // ---------------------------------------------------------
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedEmail() {
+      return isSignedIn() &&
+        'email_verified' in request.auth.token &&
+        request.auth.token.email_verified == true;
+    }
+
+    function hasAuthEmail() {
+      return isSignedIn() &&
+        'email' in request.auth.token &&
+        request.auth.token.email is string &&
+        request.auth.token.email.size() > 0;
+    }
+
+    function authEmailLower() {
+      return hasAuthEmail() ? request.auth.token.email.lower() : '';
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isOrgMember(orgId) {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/organizations/$(orgId)/members/$(request.auth.uid));
+    }
+
+    function orgMemberRole(orgId) {
+      return get(/databases/$(database)/documents/organizations/$(orgId)/members/$(request.auth.uid)).data.role;
+    }
+
+    function isOrgOwner(orgId) {
+      return isOrgMember(orgId) && orgMemberRole(orgId) == 'owner';
+    }
+
+    function isOrgAdminOrOwner(orgId) {
+      return isOrgMember(orgId) && orgMemberRole(orgId) in ['owner', 'admin'];
+    }
+
+    function isOrgPmOrAbove(orgId) {
+      return isOrgMember(orgId) && orgMemberRole(orgId) in ['owner', 'admin', 'pm'];
+    }
+
+    function isValidEmail(val) {
+      return val is string && val.size() >= 3 && val.size() <= 160 && val.matches('^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$');
+    }
+
+    function isValidProjectType(val) {
+      return val in [
+        'Website Development',
+        'E-commerce',
+        'Mobile Application',
+        'Web Application',
+        'API Development',
+        'UI/UX Design',
+        'Other'
+      ];
+    }
+
+    function isValidRole(val) {
+      return val in ['owner', 'admin', 'pm', 'member'];
+    }
+
+    function isValidInviteRole(val) {
+      return val in ['admin', 'pm', 'member'];
+    }
+
+    function isValidAssignedMemberList(listVal) {
+      return listVal is list &&
+        listVal.size() <= 20 &&
+        (listVal.size() == 0 || listVal[0] is string);
+    }
+
+    // ---------------------------------------------------------
+    // Validation Blueprints
+    // ---------------------------------------------------------
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll([
+          'uid', 'displayName', 'email', 'accountType',
+          'onboardingCompleted', 'activeWorkspaceType', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'displayName', 'email', 'accountType',
+          'roleLabel', 'companyLabel', 'onboardingCompleted',
+          'activeWorkspaceType', 'activeOrgId', 'createdAt', 'updatedAt'
+        ]) &&
+        data.uid == userId &&
+        data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100 &&
+        isValidEmail(data.email) &&
+        data.accountType in ['freelancer', 'client', 'company'] &&
+        (!('roleLabel' in data) || (data.roleLabel is string && data.roleLabel.size() <= 80)) &&
+        (!('companyLabel' in data) || (data.companyLabel is string && data.companyLabel.size() <= 120)) &&
+        data.onboardingCompleted is bool &&
+        data.activeWorkspaceType in ['personal', 'organization'] &&
+        (!('activeOrgId' in data) || (data.activeOrgId is string && data.activeOrgId.size() <= 128)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidMembershipIndex(data, orgId) {
+      return data.keys().hasAll(['orgId', 'orgName', 'orgSlug', 'role', 'joinedAt']) &&
+        data.keys().hasOnly(['orgId', 'orgName', 'orgSlug', 'role', 'joinedAt']) &&
+        data.orgId == orgId &&
+        isValidId(data.orgId) &&
+        data.orgName is string && data.orgName.size() >= 1 && data.orgName.size() <= 120 &&
+        data.orgSlug is string && data.orgSlug.size() >= 1 && data.orgSlug.size() <= 100 &&
+        isValidRole(data.role) &&
+        data.joinedAt is timestamp;
+    }
+
+    function isValidOrganization(data, orgId) {
+      return data.keys().hasAll(['id', 'name', 'slug', 'ownerId', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'name', 'slug', 'description', 'ownerId', 'createdAt', 'updatedAt']) &&
+        data.id == orgId &&
+        isValidId(data.id) &&
+        data.name is string && data.name.size() >= 2 && data.name.size() <= 120 &&
+        data.slug is string && data.slug.size() >= 2 && data.slug.size() <= 100 &&
+        data.slug.matches('^[a-z0-9\\-]+$') &&
+        (!('description' in data) || (data.description is string && data.description.size() <= 500)) &&
+        isValidId(data.ownerId) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidOrgMember(data, orgId, memberUid) {
+      return data.keys().hasAll(['uid', 'orgId', 'displayName', 'email', 'role', 'invitedBy', 'joinedAt']) &&
+        data.keys().hasOnly(['uid', 'orgId', 'displayName', 'email', 'role', 'invitedBy', 'inviteId', 'joinedAt']) &&
+        data.uid == memberUid &&
+        isValidId(data.uid) &&
+        data.orgId == orgId &&
+        isValidId(data.orgId) &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100 &&
+        isValidEmail(data.email) &&
+        isValidRole(data.role) &&
+        isValidId(data.invitedBy) &&
+        (!('inviteId' in data) || (data.inviteId is string && data.inviteId.size() <= 128)) &&
+        data.joinedAt is timestamp;
+    }
+
+    function isValidInvitation(data, orgId, inviteId) {
+      return data.keys().hasAll([
+          'id', 'orgId', 'orgName', 'orgSlug', 'email', 'role',
+          'status', 'invitedBy', 'invitedByName', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'orgId', 'orgName', 'orgSlug', 'email', 'role',
+          'status', 'invitedBy', 'invitedByName', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id == inviteId &&
+        isValidId(data.id) &&
+        data.orgId == orgId &&
+        isValidId(data.orgId) &&
+        data.orgName is string && data.orgName.size() >= 1 && data.orgName.size() <= 120 &&
+        data.orgSlug is string && data.orgSlug.size() >= 1 && data.orgSlug.size() <= 100 &&
+        isValidEmail(data.email) &&
+        data.email == data.email.lower() &&
+        isValidInviteRole(data.role) &&
+        data.status in ['pending', 'accepted', 'revoked'] &&
+        isValidId(data.invitedBy) &&
+        data.invitedByName is string && data.invitedByName.size() >= 1 && data.invitedByName.size() <= 100 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidProject(data, projectId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'ownerName', 'visibility', 'assignedMemberIds',
+          'projectName', 'projectType', 'status', 'coveragePercent',
+          'confirmedCount', 'unclearCount', 'missingCount', 'openP0Count',
+          'analysis', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'ownerId', 'ownerName', 'orgId', 'visibility', 'assignedMemberIds',
+          'projectName', 'projectType', 'status', 'coveragePercent',
+          'confirmedCount', 'unclearCount', 'missingCount', 'openP0Count',
+          'analysis', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id == projectId &&
+        isValidId(data.id) &&
+        isValidId(data.ownerId) &&
+        data.ownerName is string && data.ownerName.size() >= 1 && data.ownerName.size() <= 100 &&
+        (!('orgId' in data) || (data.orgId is string && data.orgId.size() <= 128)) &&
+        data.visibility in ['workspace', 'restricted'] &&
+        isValidAssignedMemberList(data.assignedMemberIds) &&
+        data.projectName is string && data.projectName.size() >= 1 && data.projectName.size() <= 140 &&
+        isValidProjectType(data.projectType) &&
+        data.status in ['Draft', 'In Review', 'Ready for Client'] &&
+        data.coveragePercent is number && data.coveragePercent >= 0 && data.coveragePercent <= 100 &&
+        data.confirmedCount is number && data.confirmedCount >= 0 &&
+        data.unclearCount is number && data.unclearCount >= 0 &&
+        data.missingCount is number && data.missingCount >= 0 &&
+        data.openP0Count is number && data.openP0Count >= 0 &&
+        data.analysis is map &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidActivity(data, orgId, activityId) {
+      return data.keys().hasAll([
+          'id', 'orgId', 'actorId', 'actorName', 'action',
+          'targetType', 'targetId', 'summary', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'orgId', 'actorId', 'actorName', 'action',
+          'targetType', 'targetId', 'summary', 'createdAt'
+        ]) &&
+        data.id == activityId &&
+        isValidId(data.id) &&
+        data.orgId == orgId &&
+        isValidId(data.orgId) &&
+        data.actorId == request.auth.uid &&
+        isValidId(data.actorId) &&
+        data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 100 &&
+        data.action is string && data.action.size() >= 1 && data.action.size() <= 80 &&
+        data.targetType in ['workspace', 'member', 'invitation', 'project'] &&
+        isValidId(data.targetId) &&
+        data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 300 &&
+        data.createdAt is timestamp;
+    }
+
+    // ---------------------------------------------------------
+    // Users (Strictly owner-isolated — zero cross-user PII leaks)
+    // ---------------------------------------------------------
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+
+      allow create: if isValidId(userId) &&
+        isOwner(userId) &&
+        isVerifiedEmail() &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        hasAuthEmail() &&
+        incoming().email.lower() == authEmailLower() &&
+        incoming().activeWorkspaceType == 'personal';
+
+      allow update: if isValidId(userId) &&
+        isOwner(userId) &&
+        isVerifiedEmail() &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().uid == existing().uid &&
+        incoming().email == existing().email &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName', 'accountType', 'roleLabel', 'companyLabel',
+          'onboardingCompleted', 'activeWorkspaceType', 'activeOrgId', 'updatedAt'
+        ]) &&
+        (
+          incoming().activeWorkspaceType == 'personal' ||
+          (
+            'activeOrgId' in incoming() &&
+            incoming().activeOrgId.size() > 0 &&
+            exists(/databases/$(database)/documents/organizations/$(incoming().activeOrgId)/members/$(userId))
+          )
+        );
+
+      allow delete: if false;
+
+      // User's verified index of joined organizations (for workspace switcher)
+      match /memberships/{orgId} {
+        allow get: if isValidId(userId) && isValidId(orgId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId);
+
+        allow create: if isValidId(userId) &&
+          isValidId(orgId) &&
+          isOwner(userId) &&
+          isVerifiedEmail() &&
+          isValidMembershipIndex(incoming(), orgId) &&
+          incoming().joinedAt == request.time &&
+          existsAfter(/databases/$(database)/documents/organizations/$(orgId)/members/$(userId)) &&
+          getAfter(/databases/$(database)/documents/organizations/$(orgId)/members/$(userId)).data.role == incoming().role;
+
+        allow update: if isValidId(userId) &&
+          isValidId(orgId) &&
+          isVerifiedEmail() &&
+          isValidMembershipIndex(incoming(), orgId) &&
+          incoming().orgId == existing().orgId &&
+          incoming().joinedAt == existing().joinedAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['orgName', 'orgSlug', 'role']) &&
+          (isOwner(userId) || isOrgAdminOrOwner(orgId)) &&
+          existsAfter(/databases/$(database)/documents/organizations/$(orgId)/members/$(userId)) &&
+          getAfter(/databases/$(database)/documents/organizations/$(orgId)/members/$(userId)).data.role == incoming().role;
+
+        allow delete: if isValidId(userId) &&
+          isValidId(orgId) &&
+          isVerifiedEmail() &&
+          (isOwner(userId) || isOrgAdminOrOwner(orgId)) &&
+          !existsAfter(/databases/$(database)/documents/organizations/$(orgId)/members/$(userId));
+      }
+
+      // Personal individual projects (Freelancer & Client accounts)
+      match /projects/{projectId} {
+        allow get: if isValidId(userId) && isValidId(projectId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId) && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isValidId(userId) &&
+          isValidId(projectId) &&
+          isOwner(userId) &&
+          isVerifiedEmail() &&
+          isValidProject(incoming(), projectId) &&
+          incoming().ownerId == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+
+        allow update: if isValidId(userId) &&
+          isValidId(projectId) &&
+          isOwner(userId) &&
+          isVerifiedEmail() &&
+          isValidProject(incoming(), projectId) &&
+          incoming().id == existing().id &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'projectName', 'projectType', 'status', 'coveragePercent',
+            'confirmedCount', 'unclearCount', 'missingCount', 'openP0Count',
+            'analysis', 'updatedAt'
+          ]);
+
+        allow delete: if isValidId(userId) && isValidId(projectId) && isVerifiedEmail() && isOwner(userId);
+      }
+    }
+
+    // ---------------------------------------------------------
+    // Organizations (Multi-Tenant Company Workspaces)
+    // ---------------------------------------------------------
+    match /organizations/{orgId} {
+      allow get: if isValidId(orgId) && isOrgMember(orgId);
+      allow list: if false;
+
+      allow create: if isValidId(orgId) &&
+        isVerifiedEmail() &&
+        isValidOrganization(incoming(), orgId) &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        !exists(/databases/$(database)/documents/organizations/$(orgId)) &&
+        existsAfter(/databases/$(database)/documents/organizations/$(orgId)/members/$(request.auth.uid)) &&
+        getAfter(/databases/$(database)/documents/organizations/$(orgId)/members/$(request.auth.uid)).data.role == 'owner';
+
+      allow update: if isValidId(orgId) &&
+        isVerifiedEmail() &&
+        isValidOrganization(incoming(), orgId) &&
+        isOrgAdminOrOwner(orgId) &&
+        incoming().id == existing().id &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'slug', 'description', 'updatedAt'
+        ]);
+
+      allow delete: if isValidId(orgId) && isVerifiedEmail() && isOrgOwner(orgId);
+
+      // Authoritative Membership & Role Source of Truth
+      match /members/{memberUid} {
+        allow get: if isValidId(orgId) && isValidId(memberUid) && isOrgMember(orgId);
+        allow list: if isValidId(orgId) && isOrgMember(orgId);
+
+        allow create: if isValidId(orgId) &&
+          isValidId(memberUid) &&
+          isVerifiedEmail() &&
+          isValidOrgMember(incoming(), orgId, memberUid) &&
+          memberUid == request.auth.uid &&
+          hasAuthEmail() &&
+          incoming().email.lower() == authEmailLower() &&
+          incoming().joinedAt == request.time &&
+          (
+            (
+              incoming().role == 'owner' &&
+              incoming().invitedBy == request.auth.uid &&
+              !exists(/databases/$(database)/documents/organizations/$(orgId)) &&
+              existsAfter(/databases/$(database)/documents/organizations/$(orgId)) &&
+              getAfter(/databases/$(database)/documents/organizations/$(orgId)).data.ownerId == request.auth.uid
+            ) ||
+            (
+              incoming().role != 'owner' &&
+              'inviteId' in incoming() &&
+              isValidId(incoming().inviteId) &&
+              exists(/databases/$(database)/documents/organizations/$(orgId)/invitations/$(incoming().inviteId)) &&
+              get(/databases/$(database)/documents/organizations/$(orgId)/invitations/$(incoming().inviteId)).data.status == 'pending' &&
+              hasAuthEmail() &&
+              get(/databases/$(database)/documents/organizations/$(orgId)/invitations/$(incoming().inviteId)).data.email == authEmailLower() &&
+              get(/databases/$(database)/documents/organizations/$(orgId)/invitations/$(incoming().inviteId)).data.role == incoming().role &&
+              incoming().invitedBy == get(/databases/$(database)/documents/organizations/$(orgId)/invitations/$(incoming().inviteId)).data.invitedBy &&
+              getAfter(/databases/$(database)/documents/organizations/$(orgId)/invitations/$(incoming().inviteId)).data.status == 'accepted'
+            )
+          );
+
+        allow update: if isValidId(orgId) &&
+          isValidId(memberUid) &&
+          isVerifiedEmail() &&
+          isValidOrgMember(incoming(), orgId, memberUid) &&
+          incoming().uid == existing().uid &&
+          incoming().orgId == existing().orgId &&
+          incoming().email == existing().email &&
+          incoming().invitedBy == existing().invitedBy &&
+          incoming().joinedAt == existing().joinedAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['role', 'displayName']) &&
+          (
+            (
+              isOrgOwner(orgId) &&
+              existing().role != 'owner' &&
+              incoming().role != 'owner'
+            ) ||
+            (
+              isOrgAdminOrOwner(orgId) &&
+              existing().role in ['pm', 'member'] &&
+              incoming().role in ['pm', 'member']
+            ) ||
+            (
+              isOwner(memberUid) &&
+              incoming().role == existing().role &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['displayName'])
+            )
+          );
+
+        allow delete: if isValidId(orgId) &&
+          isValidId(memberUid) &&
+          isVerifiedEmail() &&
+          existing().role != 'owner' &&
+          (
+            isOrgOwner(orgId) ||
+            (isOrgAdminOrOwner(orgId) && existing().role in ['pm', 'member']) ||
+            isOwner(memberUid)
+          );
+      }
+
+      // Email-bound workspace invitations
+      match /invitations/{inviteId} {
+        allow get: if isValidId(orgId) && isValidId(inviteId) && (
+          isOrgAdminOrOwner(orgId) ||
+          (isVerifiedEmail() && hasAuthEmail() && existing().email == authEmailLower())
+        );
+        allow list: if isValidId(orgId) && isOrgAdminOrOwner(orgId);
+
+        allow create: if isValidId(orgId) &&
+          isValidId(inviteId) &&
+          isVerifiedEmail() &&
+          isValidInvitation(incoming(), orgId, inviteId) &&
+          incoming().status == 'pending' &&
+          incoming().invitedBy == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          exists(/databases/$(database)/documents/organizations/$(orgId)) &&
+          (
+            isOrgOwner(orgId) ||
+            (isOrgAdminOrOwner(orgId) && incoming().role in ['pm', 'member'])
+          );
+
+        allow update: if isValidId(orgId) &&
+          isValidId(inviteId) &&
+          isVerifiedEmail() &&
+          isValidInvitation(incoming(), orgId, inviteId) &&
+          existing().status == 'pending' &&
+          incoming().id == existing().id &&
+          incoming().orgId == existing().orgId &&
+          incoming().email == existing().email &&
+          incoming().role == existing().role &&
+          incoming().invitedBy == existing().invitedBy &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) &&
+          (
+            (
+              incoming().status == 'accepted' &&
+              hasAuthEmail() &&
+              existing().email == authEmailLower() &&
+              existsAfter(/databases/$(database)/documents/organizations/$(orgId)/members/$(request.auth.uid))
+            ) ||
+            (
+              incoming().status == 'revoked' &&
+              (
+                isOrgOwner(orgId) ||
+                (isOrgAdminOrOwner(orgId) && existing().role in ['pm', 'member'])
+              )
+            )
+          );
+
+        allow delete: if isValidId(orgId) && isVerifiedEmail() && (
+          isOrgOwner(orgId) ||
+          (isOrgAdminOrOwner(orgId) && existing().role in ['pm', 'member'])
+        );
+      }
+
+      // Company Projects with strict tenant & role-based access
+      match /projects/{projectId} {
+        allow get: if isValidId(orgId) && isValidId(projectId) && isOrgMember(orgId) && (
+          isOrgAdminOrOwner(orgId) ||
+          existing().ownerId == request.auth.uid ||
+          existing().visibility == 'workspace' ||
+          request.auth.uid in existing().assignedMemberIds
+        );
+
+        allow list: if isValidId(orgId) && isOrgMember(orgId) && (
+          isOrgAdminOrOwner(orgId) ||
+          resource.data.ownerId == request.auth.uid ||
+          resource.data.visibility == 'workspace' ||
+          request.auth.uid in resource.data.assignedMemberIds
+        );
+
+        allow create: if isValidId(orgId) &&
+          isValidId(projectId) &&
+          isVerifiedEmail() &&
+          isValidProject(incoming(), projectId) &&
+          isOrgPmOrAbove(orgId) &&
+          incoming().orgId == orgId &&
+          incoming().ownerId == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          exists(/databases/$(database)/documents/organizations/$(orgId));
+
+        allow update: if isValidId(orgId) &&
+          isValidId(projectId) &&
+          isVerifiedEmail() &&
+          isValidProject(incoming(), projectId) &&
+          isOrgMember(orgId) &&
+          incoming().id == existing().id &&
+          incoming().orgId == existing().orgId &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          (
+            (
+              (
+                isOrgAdminOrOwner(orgId) ||
+                (isOrgPmOrAbove(orgId) && (existing().ownerId == request.auth.uid || request.auth.uid in existing().assignedMemberIds))
+              ) &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'projectName', 'projectType', 'status', 'visibility',
+                'assignedMemberIds', 'coveragePercent', 'confirmedCount',
+                'unclearCount', 'missingCount', 'openP0Count', 'analysis', 'updatedAt'
+              ])
+            ) ||
+            (
+              (existing().visibility == 'workspace' || request.auth.uid in existing().assignedMemberIds) &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'analysis', 'openP0Count', 'updatedAt'
+              ])
+            )
+          );
+
+        allow delete: if isValidId(orgId) &&
+          isValidId(projectId) &&
+          isVerifiedEmail() &&
+          (
+            isOrgAdminOrOwner(orgId) ||
+            (isOrgPmOrAbove(orgId) && existing().ownerId == request.auth.uid)
+          );
+      }
+
+      // Immutable append-only audit log
+      match /activities/{activityId} {
+        allow get: if isValidId(orgId) && isValidId(activityId) && isOrgMember(orgId);
+        allow list: if isValidId(orgId) && isOrgMember(orgId);
+
+        allow create: if isValidId(orgId) &&
+          isValidId(activityId) &&
+          isVerifiedEmail() &&
+          isValidActivity(incoming(), orgId, activityId) &&
+          incoming().createdAt == request.time &&
+          (
+            isOrgMember(orgId) ||
+            (
+              incoming().action == 'workspace.created' &&
+              existsAfter(/databases/$(database)/documents/organizations/$(orgId)/members/$(request.auth.uid))
+            )
+          );
+
+        allow update, delete: if false;
+      }
+    }
+
+    // Collection-group query strictly scoped to the verified caller's own pending invitations
+    match /{path=**}/invitations/{inviteId} {
+      allow list: if isVerifiedEmail() &&
+        hasAuthEmail() &&
+        resource.data.email == authEmailLower() &&
+        resource.data.status == 'pending';
+    }
+  }
+}

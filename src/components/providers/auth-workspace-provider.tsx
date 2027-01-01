@@ -110,7 +110,9 @@ export function AuthWorkspaceProvider({ children }: { children: React.ReactNode 
             const claimEmailVerified = tokenResult.claims.email_verified === true;
 
             if (process.env.NODE_ENV === "development") {
-              console.debug("[AuthWorkspace] Pending invites auth check:", {
+              console.log("AUTH CLAIM CHECK REACHED");
+              console.log("AUTH PROVIDER LOAD CHECK");
+              console.log("[AuthWorkspace] Pending invites auth check:", {
                 currentUserEmail: currentUser.email,
                 currentUserEmailVerified: currentUser.emailVerified,
                 tokenEmail: claimEmail,
@@ -119,8 +121,17 @@ export function AuthWorkspaceProvider({ children }: { children: React.ReactNode 
             }
 
             if (claimEmail && claimEmailVerified) {
-              invites = await loadPendingInvitesForEmail(claimEmail).catch(() => []);
-            }
+  console.log("[Invite Debug] Calling invitation function");
+
+  invites = await loadPendingInvitesForEmail(claimEmail).catch((error) => {
+    console.error("[Invite Debug] Invitation function failed:", error);
+    return [];
+  });
+
+  console.log("[Invite Debug] Invitation function returned:", invites.length);
+} else {
+  console.log("[Invite Debug] Invitation function skipped");
+}
           } catch (tokenErr) {
             if (process.env.NODE_ENV === "development") {
               console.debug(

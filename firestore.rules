@@ -280,7 +280,7 @@ service cloud.firestore {
           (
             'activeOrgId' in incoming() &&
             incoming().activeOrgId.size() > 0 &&
-            exists(/databases/$(database)/documents/organizations/$(incoming().activeOrgId)/members/$(userId))
+            existsAfter(/databases/$(database)/documents/organizations/$(incoming().activeOrgId)/members/$(userId))
           )
         );
 

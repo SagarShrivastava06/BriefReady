@@ -361,10 +361,19 @@ export async function updateOrganizationDetails(params: {
 
 export async function loadOrgMembers(orgId: string): Promise<OrganizationMember[]> {
   const path = `organizations/${orgId}/members`;
-  try {
+    try {
     const q = query(collection(db, "organizations", orgId, "members"), limit(100));
-    const snap = await getDocs(q);
-    return snap.docs.map((d) => d.data() as OrganizationMember);
+    console.log("[Invite Debug] Query starting", {
+  email: normalized,
+});
+
+const snap = await getDocs(q);
+
+console.log("[Invite Debug] Query completed", {
+  resultCount: snap.size,
+});
+
+return snap.docs.map((d) => d.data() as OrganizationInvitation);
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
   }
