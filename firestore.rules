@@ -15,11 +15,20 @@ service cloud.firestore {
     }
 
     function isVerifiedEmail() {
-      return isSignedIn() && request.auth.token.email_verified == true;
+      return isSignedIn() &&
+        'email_verified' in request.auth.token &&
+        request.auth.token.email_verified == true;
+    }
+
+    function hasAuthEmail() {
+      return isSignedIn() &&
+        'email' in request.auth.token &&
+        request.auth.token.email is string &&
+        request.auth.token.email.size() > 0;
     }
 
     function authEmailLower() {
-      return request.auth.token.email.lower();
+      return hasAuthEmail() ? request.auth.token.email.lower() : '';
     }
 
     function isOwner(userId) {
@@ -250,6 +259,7 @@ service cloud.firestore {
         isValidUserProfile(incoming(), userId) &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
+        hasAuthEmail() &&
         incoming().email.lower() == authEmailLower() &&
         incoming().activeWorkspaceType == 'personal';
 
@@ -382,6 +392,7 @@ service cloud.firestore {
           isVerifiedEmail() &&
           isValidOrgMember(incoming(), orgId, memberUid) &&
           memberUid == request.auth.uid &&
+          hasAuthEmail() &&
           incoming().email.lower() == authEmailLower() &&
           incoming().joinedAt == request.time &&
           (
@@ -398,6 +409,7 @@ service cloud.firestore {
               isValidId(incoming().inviteId) &&
               exists(/databases/$(database)/documents/organizations/$(orgId)/invitations/$(incoming().inviteId)) &&
               get(/databases/$(database)/documents/organizations/$(orgId)/invitations/$(incoming().inviteId)).data.status == 'pending' &&
+              hasAuthEmail() &&
               get(/databases/$(database)/documents/organizations/$(orgId)/invitations/$(incoming().inviteId)).data.email == authEmailLower() &&
               get(/databases/$(database)/documents/organizations/$(orgId)/invitations/$(incoming().inviteId)).data.role == incoming().role &&
               incoming().invitedBy == get(/databases/$(database)/documents/organizations/$(orgId)/invitations/$(incoming().inviteId)).data.invitedBy &&
@@ -448,7 +460,7 @@ service cloud.firestore {
       match /invitations/{inviteId} {
         allow get: if isValidId(orgId) && isValidId(inviteId) && (
           isOrgAdminOrOwner(orgId) ||
-          (isVerifiedEmail() && existing().email == authEmailLower())
+          (isVerifiedEmail() && hasAuthEmail() && existing().email == authEmailLower())
         );
         allow list: if isValidId(orgId) && isOrgAdminOrOwner(orgId);
 
@@ -482,6 +494,7 @@ service cloud.firestore {
           (
             (
               incoming().status == 'accepted' &&
+              hasAuthEmail() &&
               existing().email == authEmailLower() &&
               existsAfter(/databases/$(database)/documents/organizations/$(orgId)/members/$(request.auth.uid))
             ) ||
@@ -588,9 +601,12 @@ service cloud.firestore {
       }
     }
 
-    // Collection-group query strictly scoped to the verified caller's own email
+    // Collection-group query strictly scoped to the verified caller's own pending invitations
     match /{path=**}/invitations/{inviteId} {
-      allow list: if isVerifiedEmail() && resource.data.email == authEmailLower();
+      allow list: if isVerifiedEmail() &&
+        hasAuthEmail() &&
+        resource.data.email == authEmailLower() &&
+        resource.data.status == 'pending';
     }
   }
 }

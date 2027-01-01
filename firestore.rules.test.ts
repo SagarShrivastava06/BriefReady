@@ -80,3 +80,56 @@ export const DIRTY_DOZEN_SECURITY_CASES = [
     expected: "PERMISSION_DENIED",
   },
 ] as const;
+
+export const COLLECTION_GROUP_INVITATION_CASES = [
+  {
+    id: 1,
+    name: "Verified user lists own pending invitations",
+    operation:
+      "COLLECTION_GROUP LIST invitations where email == 'alice@example.com' && status == 'pending' (auth: email='Alice@Example.com', email_verified=true)",
+    expected: "ALLOWED",
+  },
+  {
+    id: 2,
+    name: "Verified user attempts to list another user's invitations",
+    operation:
+      "COLLECTION_GROUP LIST invitations where email == 'bob@example.com' && status == 'pending' (auth: email='alice@example.com', email_verified=true)",
+    expected: "PERMISSION_DENIED",
+  },
+  {
+    id: 3,
+    name: "Unverified user attempts to list own pending invitations",
+    operation:
+      "COLLECTION_GROUP LIST invitations where email == 'alice@example.com' && status == 'pending' (auth: email='alice@example.com', email_verified=false)",
+    expected: "PERMISSION_DENIED",
+  },
+  {
+    id: 4,
+    name: "Verified user queries own invitations without status == 'pending' constraint",
+    operation:
+      "COLLECTION_GROUP LIST invitations where email == 'alice@example.com' (auth: email='alice@example.com', email_verified=true)",
+    expected: "PERMISSION_DENIED",
+  },
+  {
+    id: 5,
+    name: "Verified user queries own accepted or revoked invitations",
+    operation:
+      "COLLECTION_GROUP LIST invitations where email == 'alice@example.com' && status == 'accepted' (auth: email='alice@example.com', email_verified=true)",
+    expected: "PERMISSION_DENIED",
+  },
+  {
+    id: 6,
+    name: "Unauthenticated caller attempts collectionGroup invitations query",
+    operation:
+      "COLLECTION_GROUP LIST invitations where email == 'alice@example.com' && status == 'pending' (auth: null)",
+    expected: "PERMISSION_DENIED",
+  },
+  {
+    id: 7,
+    name: "Verified user without email claim attempts collectionGroup query",
+    operation:
+      "COLLECTION_GROUP LIST invitations where email == 'alice@example.com' && status == 'pending' (auth: email=undefined, email_verified=true)",
+    expected: "PERMISSION_DENIED",
+  },
+] as const;
+

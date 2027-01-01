@@ -209,12 +209,11 @@ export async function loadPendingInvitesForEmail(
     const q = query(
       collectionGroup(db, "invitations"),
       where("email", "==", normalized),
+      where("status", "==", "pending"),
       limit(50)
     );
     const snap = await getDocs(q);
-    return snap.docs
-      .map((d) => d.data() as OrganizationInvitation)
-      .filter((inv) => inv.status === "pending");
+    return snap.docs.map((d) => d.data() as OrganizationInvitation);
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
   }

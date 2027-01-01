@@ -198,6 +198,9 @@ export function AuthWorkspaceProvider({ children }: { children: React.ReactNode 
     if (!auth.currentUser) return false;
     await reload(auth.currentUser);
     const refreshed = auth.currentUser;
+    if (refreshed.emailVerified) {
+      await refreshed.getIdToken(true);
+    }
     setUser(refreshed);
     await loadForUser(refreshed);
     return refreshed.emailVerified;
