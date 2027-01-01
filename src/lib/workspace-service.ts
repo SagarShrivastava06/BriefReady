@@ -459,6 +459,73 @@ export async function inviteOrgMember(params: {
   }
 }
 
+export type SendInvitationEmailResult =
+  | { sent: true; messageId: string; acceptUrl: string }
+  | { sent: false; error: string; code?: string };
+
+export async function sendInvitationEmail(params: {
+  orgId: string;
+  inviteId: string;
+  idToken: string;
+}): Promise<SendInvitationEmailResult> {
+  try {
+    const res = await fetch("/api/invitations/send", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${params.idToken}`,
+      },
+      body: JSON.stringify({
+        orgId: params.orgId,
+        inviteId: params.inviteId,
+      }),
+    });
+
+    let payload: unknown = null;
+    try {
+      payload = await res.json();
+    } catch {
+      payload = null;
+    }
+
+    const data =
+      payload && typeof payload === "object"
+        ? (payload as Record<string, unknown>)
+        : {};
+
+    if (
+      res.ok &&
+      data.sent === true &&
+      typeof data.messageId === "string" &&
+      data.messageId.length > 0
+    ) {
+      return {
+        sent: true,
+        messageId: data.messageId,
+        acceptUrl: typeof data.acceptUrl === "string" ? data.acceptUrl : "/dashboard",
+      };
+    }
+
+    return {
+      sent: false,
+      error:
+        typeof data.error === "string" && data.error.trim().length > 0
+          ? data.error
+          : "Email delivery could not be confirmed.",
+      code: typeof data.code === "string" ? data.code : undefined,
+    };
+  } catch (err) {
+    return {
+      sent: false,
+      error:
+        err instanceof Error && err.message
+          ? err.message
+          : "Network error while requesting email delivery.",
+      code: "NETWORK_ERROR",
+    };
+  }
+}
+
 export async function acceptInvitation(params: {
   invitation: OrganizationInvitation;
   uid: string;

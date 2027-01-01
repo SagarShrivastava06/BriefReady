@@ -32,6 +32,7 @@ import {
   loadOrganization,
   removeOrgMember,
   revokeInvitation,
+  sendInvitationEmail,
   updateOrganizationDetails,
   updateOrgMemberRole,
 } from "@/lib/workspace-service";
@@ -94,8 +95,10 @@ function CompanyWorkspaceContent() {
 
   // Feedback / actions
   const [error, setError] = useState<string | null>(null);
+  const [warningMsg, setWarningMsg] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [acceptingId, setAcceptingId] = useState<string | null>(null);
+  const [resendingInviteId, setResendingInviteId] = useState<string | null>(null);
   const [confirmRemoveUid, setConfirmRemoveUid] = useState<string | null>(null);
   const [confirmDeleteProjId, setConfirmDeleteProjId] = useState<string | null>(null);
 
@@ -230,10 +233,11 @@ function CompanyWorkspaceContent() {
       return;
     }
     setError(null);
+    setWarningMsg(null);
     setStatusMsg(null);
     setInviting(true);
     try {
-      await inviteOrgMember({
+      const createdInvite = await inviteOrgMember({
         orgId,
         orgName: orgDetails.name,
         orgSlug: orgDetails.slug,
@@ -243,12 +247,67 @@ function CompanyWorkspaceContent() {
         actorName,
       });
       setInviteEmail("");
-      setStatusMsg("Invitation created. When the user signs in with that verified email, they can accept directly from their dashboard.");
+
+      try {
+        const idToken = await user.getIdToken();
+        const emailResult = await sendInvitationEmail({
+          orgId,
+          inviteId: createdInvite.id,
+          idToken,
+        });
+
+        if (emailResult.sent) {
+          setStatusMsg(
+            `Invitation saved and email sent to ${createdInvite.email}. They can accept from their dashboard after signing in with that verified email.`
+          );
+        } else {
+          setWarningMsg(
+            `Invitation saved for ${createdInvite.email}, but the email could not be sent: ${emailResult.error} They can still accept from their dashboard once signed in with that verified email.`
+          );
+        }
+      } catch (emailErr) {
+        const emailMessage =
+          emailErr instanceof Error ? emailErr.message : "Unable to trigger invitation email.";
+        setWarningMsg(
+          `Invitation saved for ${createdInvite.email}, but the email could not be sent: ${emailMessage} They can still accept from their dashboard once signed in with that verified email.`
+        );
+      }
+
       await loadActiveOrgData();
     } catch (err) {
-      setError(formatUserFacingError(err, "Failed to send invitation."));
+      setError(formatUserFacingError(err, "Failed to save invitation."));
     } finally {
       setInviting(false);
+    }
+  };
+
+  const handleResendInviteEmail = async (inv: OrganizationInvitation) => {
+    if (!orgId || !user) return;
+    setError(null);
+    setWarningMsg(null);
+    setStatusMsg(null);
+    setResendingInviteId(inv.id);
+    try {
+      const idToken = await user.getIdToken();
+      const emailResult = await sendInvitationEmail({
+        orgId,
+        inviteId: inv.id,
+        idToken,
+      });
+      if (emailResult.sent) {
+        setStatusMsg(`Invitation email sent to ${inv.email}.`);
+      } else {
+        setWarningMsg(
+          `Invitation remains saved for ${inv.email}, but the email could not be sent: ${emailResult.error}`
+        );
+      }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "Unable to send invitation email.";
+      setWarningMsg(
+        `Invitation remains saved for ${inv.email}, but the email could not be sent: ${message}`
+      );
+    } finally {
+      setResendingInviteId(null);
     }
   };
 
@@ -425,11 +484,17 @@ function CompanyWorkspaceContent() {
         </button>
       }
     >
-      {/* Status / Error Alerts */}
+      {/* Status / Warning / Error Alerts */}
       {error && (
         <div className="mb-5 flex items-start gap-2.5 rounded-xl border border-missing-border bg-missing-soft/60 p-4 text-xs text-foreground">
           <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-missing" />
           <span>{error}</span>
+        </div>
+      )}
+      {warningMsg && (
+        <div className="mb-5 flex items-start gap-2.5 rounded-xl border border-unclear-border bg-unclear-soft/60 p-4 text-xs text-foreground">
+          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-unclear" />
+          <span>{warningMsg}</span>
         </div>
       )}
       {statusMsg && (
@@ -910,13 +975,26 @@ function CompanyWorkspaceContent() {
                             (currentRole === "owner" ||
                               (currentRole === "admin" &&
                                 (inv.role === "pm" || inv.role === "member"))) && (
-                              <button
-                                type="button"
-                                onClick={() => handleRevokeInvite(inv)}
-                                className="self-start rounded-lg border border-border px-3 py-1.5 text-xs text-muted-foreground hover:text-missing sm:self-auto"
-                              >
-                                Revoke
-                              </button>
+                              <div className="flex shrink-0 items-center gap-2 self-start sm:self-auto">
+                                <button
+                                  type="button"
+                                  disabled={resendingInviteId === inv.id}
+                                  onClick={() => handleResendInviteEmail(inv)}
+                                  className="inline-flex items-center gap-1.5 rounded-lg border border-border px-3 py-1.5 text-xs text-foreground hover:bg-surface-muted disabled:opacity-60"
+                                >
+                                  {resendingInviteId === inv.id && (
+                                    <Loader2 className="h-3 w-3 animate-spin" />
+                                  )}
+                                  Resend email
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleRevokeInvite(inv)}
+                                  className="rounded-lg border border-border px-3 py-1.5 text-xs text-muted-foreground hover:text-missing"
+                                >
+                                  Revoke
+                                </button>
+                              </div>
                             )}
                         </div>
                       ))}
