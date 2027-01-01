@@ -42,39 +42,66 @@ function sanitizeHeaderValue(value: string, maxLen: number): string {
   return value.replace(/[\r\n]+/g, " ").trim().slice(0, maxLen);
 }
 
-function resolveSafeAppOrigin(request: NextRequest): string | null {
-  const configured = (process.env.APP_URL || process.env.NEXT_PUBLIC_APP_URL || "").trim();
-  const candidates: string[] = [];
+function parseAbsoluteHttpOrigin(rawUrl: string): string | null {
+  try {
+    const parsed = new URL(rawUrl);
+    if (
+      (parsed.protocol === "https:" || parsed.protocol === "http:") &&
+      !parsed.username &&
+      !parsed.password &&
+      parsed.host
+    ) {
+      return parsed.origin;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+type AppOriginResult =
+  | { ok: true; origin: string }
+  | { ok: false; error: string; code: "APP_URL_NOT_CONFIGURED" | "INVALID_APP_URL"; status: 500 | 503 };
+
+function resolveSafeAppOrigin(request: NextRequest): AppOriginResult {
+  const configured = process.env.APP_URL?.trim() || "";
+  const isProduction = process.env.NODE_ENV === "production";
+  const isDevelopment = process.env.NODE_ENV === "development";
 
   if (configured) {
-    candidates.push(configured);
-  }
-
-  const forwardedHost = request.headers.get("x-forwarded-host")?.split(",")[0]?.trim();
-  const forwardedProto = request.headers.get("x-forwarded-proto")?.split(",")[0]?.trim();
-  if (forwardedHost && (forwardedProto === "https" || forwardedProto === "http")) {
-    candidates.push(`${forwardedProto}://${forwardedHost}`);
-  }
-
-  candidates.push(request.nextUrl.origin);
-
-  for (const candidate of candidates) {
-    try {
-      const parsed = new URL(candidate);
-      if (
-        (parsed.protocol === "https:" || parsed.protocol === "http:") &&
-        !parsed.username &&
-        !parsed.password &&
-        parsed.host
-      ) {
-        return parsed.origin;
-      }
-    } catch {
-      continue;
+    const origin = parseAbsoluteHttpOrigin(configured);
+    if (!origin) {
+      return {
+        ok: false,
+        error: "APP_URL must be a valid absolute http:// or https:// URL without credentials.",
+        code: "INVALID_APP_URL",
+        status: 500,
+      };
     }
+    return { ok: true, origin };
   }
 
-  return null;
+  if (isProduction || !isDevelopment) {
+    return {
+      ok: false,
+      error: "Invitation email delivery requires APP_URL to be configured on the server.",
+      code: "APP_URL_NOT_CONFIGURED",
+      status: 503,
+    };
+  }
+
+  // Development-only fallback to the direct request origin (never trust forwarded headers)
+  const devOrigin = parseAbsoluteHttpOrigin(request.nextUrl.origin);
+  if (!devOrigin) {
+    return {
+      ok: false,
+      error: "Unable to determine a valid development origin for the invitation link.",
+      code: "INVALID_APP_URL",
+      status: 500,
+    };
+  }
+
+  return { ok: true, origin: devOrigin };
 }
 
 function buildInvitationEmail(params: {
@@ -317,18 +344,19 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  const appOrigin = resolveSafeAppOrigin(request);
-  if (!appOrigin) {
+  const originResult = resolveSafeAppOrigin(request);
+  if (!originResult.ok) {
     return NextResponse.json(
       {
         sent: false,
-        error: "Unable to determine a valid application URL for the invitation link.",
-        code: "INVALID_APP_URL",
+        error: originResult.error,
+        code: originResult.code,
       },
-      { status: 500 }
+      { status: originResult.status }
     );
   }
 
+  const appOrigin = originResult.origin;
   // Reuse existing acceptance flow on /dashboard (no invented acceptance route)
   const dashboardUrl = `${appOrigin}/dashboard`;
   const loginUrl = `${appOrigin}/login`;
